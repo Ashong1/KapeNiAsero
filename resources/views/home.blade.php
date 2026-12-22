@@ -352,6 +352,10 @@
                                     <td>
                                         @if($order->status === 'voided')
                                             <span class="badge badge-soft-void rounded-pill">Voided</span>
+                                        @elseif($order->status === 'cancelled')
+                                            <span class="badge badge-soft-void rounded-pill">Cancelled</span>
+                                        @elseif($order->status === 'pending')
+                                            <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle rounded-pill">Awaiting Payment</span>
                                         @else
                                             <span class="badge bg-success-subtle text-success border border-success-subtle rounded-pill">Paid</span>
                                         @endif

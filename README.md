@@ -1,59 +1,60 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Kape Ni Asero
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+A point-of-sale and inventory system for a café, built with Laravel 12, Bootstrap and Vite.
 
-## About Laravel
+## What it does
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+- **Till:** product menu, sugar and ice options, discounts (senior, PWD, employee, promo), held orders, PDF receipts
+- **Payments:** cash, or GCash, card and Maya through [PayMongo](https://www.paymongo.com)
+- **Inventory:** recipes per product; each sale takes its ingredients from stock, with restocking, history and low-stock warnings
+- **Shifts:** cashiers open the register with starting cash and count it when they close
+- **Admin:** dashboard, sales reports (CSV and PDF), users, suppliers, void approvals, activity log, store settings
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+There are two roles. An **employee** sells, holds orders and requests voids, and must open a shift first. An **admin** can do everything and needs no shift.
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+## Set up
 
-## Learning Laravel
+You need PHP 8.2 or later, Composer and Node.js.
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework. You can also check out [Laravel Learn](https://laravel.com/learn), where you will be guided through building a modern Laravel application.
+```bash
+composer install
+cp .env.example .env
+touch database/database.sqlite
+php artisan key:generate
+php artisan migrate --seed
+php artisan storage:link
+npm install
+npm run build
+php artisan serve
+```
 
-If you don't feel like reading, [Laracasts](https://laracasts.com) can help. Laracasts contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+Open http://localhost:8000. The seeder creates a sample menu and two accounts, both with the password `password`, which must be changed at first login:
 
-## Laravel Sponsors
+| Role | Email |
+|---|---|
+| Admin | `admin@gmail.com` |
+| Employee | `staff@gmail.com` |
 
-We would like to extend our thanks to the following sponsors for funding Laravel development. If you are interested in becoming a sponsor, please visit the [Laravel Partners program](https://partners.laravel.com).
+Change both before putting the system online. Do not run the seeder again on a live database: it resets ingredient stock to the sample amounts.
 
-### Premium Partners
+## Online payments
 
-- **[Vehikl](https://vehikl.com)**
-- **[Tighten Co.](https://tighten.co)**
-- **[Kirschbaum Development Group](https://kirschbaumdevelopment.com)**
-- **[64 Robots](https://64robots.com)**
-- **[Curotec](https://www.curotec.com/services/technologies/laravel)**
-- **[DevSquad](https://devsquad.com/hire-laravel-developers)**
-- **[Redberry](https://redberry.international/laravel-development)**
-- **[Active Logic](https://activelogic.com)**
+Set `PAYMONGO_SECRET_KEY` in `.env`. An online order works like this:
 
-## Contributing
+1. The order is saved as **Awaiting Payment**, its ingredients are taken from stock, and the customer goes to PayMongo's payment page.
+2. When the customer returns, the system asks PayMongo whether the payment went through. Only then is the order completed.
+3. If the customer cancels, the payment page is closed, the order is cancelled and the ingredients go back to stock.
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+If the customer pays or gives up without returning to the site, the order stays at Awaiting Payment. Use **Check Payment** or **Cancel Order** in Order History.
 
-## Code of Conduct
+## Tests
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+```bash
+php artisan test
+```
 
-## Security Vulnerabilities
+The tests use an in-memory database and never contact PayMongo.
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+## Deploying to Vercel
 
-## License
-
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+`vercel.json` runs the app on Vercel. Set `APP_KEY`, the database, mail and PayMongo values as environment variables in the Vercel project, and run `php artisan migrate --force` against the live database after each update that adds migrations. Keep `APP_DEBUG` set to `false`: debug pages show internal details to visitors.

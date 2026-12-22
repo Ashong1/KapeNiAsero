@@ -4,11 +4,13 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use App\Models\Order;
-use App\Models\OrderItem;
 use App\Models\Product;
+use App\Models\Ingredient;
 use App\Models\ActivityLog; 
+use App\Exceptions\CheckoutException;
+use App\Services\PaymongoService;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http; 
+use Illuminate\Validation\Rule;
 use Barryvdh\DomPDF\Facade\Pdf; 
 use Illuminate\Support\Facades\Auth;
 
@@ -20,7 +22,7 @@ class OrderController extends Controller
         return view('orders.index', compact('orders'));
     }
 
-    public function store(Request $request)
+    public function store(Request $request, PaymongoService $paymongo)
     {
         $request->validate([
             'cart' => 'required|array',
@@ -28,168 +30,228 @@ class OrderController extends Controller
             'cart.*.quantity' => 'required|integer|min:1',
             'discount' => 'nullable|array',
             'discount.type' => 'nullable|in:fixed,percentage,none',
-            'cash_tendered' => 'required|numeric|min:0', 
+            'discount.name' => 'nullable|string|max:255',
+            'discount.value' => [
+                'required_if:discount.type,fixed,percentage',
+                'nullable',
+                'numeric',
+                'min:0',
+                Rule::when($request->input('discount.type') === 'percentage', 'max:100'),
+            ],
+            'cash_tendered' => 'required|numeric|min:0',
             'payment_mode' => 'required|in:cash,gcash,card',
-            'customer_name' => 'nullable|string|max:50', // <--- Validate Name
+            'customer_name' => 'nullable|string|max:50',
         ]);
 
         try {
-            DB::beginTransaction();
-            $subtotal = 0;
-
-            // 1. Stock Check & Subtotal
-            foreach ($request->cart as $item) {
-                $product = Product::with('ingredients')->lockForUpdate()->find($item['id']);
-                $qtyOrdered = $item['quantity'];
-
-                if (!$product->ingredients->isEmpty()) {
-                    foreach ($product->ingredients as $ing) {
-                        $needed = $ing->pivot->quantity_needed * $qtyOrdered;
-                        if ($ing->stock < $needed) {
-                            DB::rollBack();
-                            return response()->json([
-                                'success' => false,
-                                'message' => "Not enough {$ing->name}! Need {$needed}{$ing->unit}, have {$ing->stock}."
-                            ]);
-                        }
-                    }
-                }
-                $subtotal += $product->price * $qtyOrdered;
-            }
-
-            // 2. Calculate Discount
-            $discountAmount = 0;
-            $discountName = null;
-            
-            if ($request->has('discount') && $request->discount['type'] !== 'none') {
-                $type = $request->discount['type'];
-                $val = floatval($request->discount['value']);
-                $discountName = $request->discount['name'] ?? 'Discount';
-
-                if ($type === 'percentage') {
-                    $discountAmount = $subtotal * ($val / 100);
-                } elseif ($type === 'fixed') {
-                    $discountAmount = $val;
-                }
-                if ($discountAmount > $subtotal) $discountAmount = $subtotal;
-            }
-
-            $finalTotal = $subtotal - $discountAmount;
-            
-            // 3. Create Order
-            $cashTendered = floatval($request->cash_tendered);
-            
-            if ($request->payment_mode === 'cash') {
-                if (round($cashTendered, 2) < round($finalTotal, 2)) {
-                    DB::rollBack();
-                    return response()->json(['success' => false, 'message' => 'Insufficient cash tendered.']);
-                }
-            }
-
-            $changeAmount = $request->payment_mode === 'cash' ? ($cashTendered - $finalTotal) : 0;
-
-            $order = Order::create([
-                'user_id' => auth()->id(),
-                'customer_name' => $request->customer_name, // <--- Save Name
-                'subtotal' => $subtotal,
-                'discount_name' => $discountName,
-                'discount_amount' => $discountAmount,
-                'total_price' => $finalTotal,
-                'cash_tendered' => $cashTendered,
-                'change_amount' => $changeAmount,
-                'payment_mode' => $request->payment_mode,
-                'status' => 'pending', 
-                'order_type' => $request->order_type ?? 'dine_in',
-            ]);
-
-            // 4. Save Items
-            foreach ($request->cart as $item) {
-                $product = Product::find($item['id']);
-                if (!$product->ingredients->isEmpty()) {
-                    foreach ($product->ingredients as $ing) {
-                        $needed = $ing->pivot->quantity_needed * $item['quantity'];
-                        $ing->decrement('stock', $needed);
-                    }
-                }
-                OrderItem::create([
-                    'order_id' => $order->id,
-                    'product_id' => $product->id,
-                    'quantity' => $item['quantity'],
-                    'price' => $product->price,
-                    'modifiers' => $item['modifiers'] ?? null,
-                ]);
-            }
-
-            // 5. Payment Handling
-            if ($request->payment_mode === 'cash') {
-                $order->update(['status' => 'completed']);
-                DB::commit();
-                
-                ActivityLog::create([
-                    'user_id' => auth()->id(),
-                    'action' => 'New Order',
-                    'details' => "Order #{$order->id} (Cash) - Total: {$order->total_price}"
-                ]);
-
-                return response()->json(['success' => true, 'message' => 'Order complete!', 'order_id' => $order->id]);
-            } else {
-                DB::commit(); 
-                
-                $response = Http::withHeaders([
-                    'Content-Type' => 'application/json',
-                    'Authorization' => 'Basic ' . base64_encode(config('services.paymongo.secret_key')),
-                ])->post('https://api.paymongo.com/v1/checkout_sessions', [
-                    'data' => [
-                        'attributes' => [
-                            'billing' => [
-                                'name' => auth()->user()->name,
-                                'email' => auth()->user()->email,
-                            ],
-                            'line_items' => [[
-                                'currency' => 'PHP',
-                                'amount' => (int) ($finalTotal * 100),
-                                'name' => 'Order #' . $order->id,
-                                'quantity' => 1,
-                            ]],
-                            'payment_method_types' => ['gcash', 'card', 'paymaya'],
-                            'success_url' => route('orders.success', $order->id),
-                            'cancel_url' => route('orders.index'),
-                            'reference_number' => (string) $order->id,
-                        ]
-                    ]
-                ]);
-
-                $data = $response->json();
-
-                if (isset($data['data']['attributes']['checkout_url'])) {
-                    return response()->json([
-                        'success' => true, 
-                        'redirect_url' => $data['data']['attributes']['checkout_url']
-                    ]);
-                } else {
-                    return response()->json(['success' => false, 'message' => 'Payment Gateway Error: ' . json_encode($data)]);
-                }
-            }
-
-        } catch (\Exception $e) {
-            DB::rollBack();
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+            // Takes the ingredients from stock. Online orders stay 'pending' until PayMongo confirms the payment.
+            $order = DB::transaction(fn () => $this->createOrder($request));
+        } catch (CheckoutException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()]);
+        } catch (\Throwable $e) {
+            report($e);
+            return response()->json(['success' => false, 'message' => 'The order could not be saved. Please try again.'], 500);
         }
+
+        if ($order->payment_mode === 'cash') {
+            $this->logSale($order);
+            return response()->json(['success' => true, 'message' => 'Order complete!', 'order_id' => $order->id]);
+        }
+
+        try {
+            $session = $paymongo->createSession($order);
+            $order->update(['payment_session_id' => $session['id']]);
+        } catch (\Throwable $e) {
+            report($e);
+            $order->transition(['pending'], 'cancelled', returnStock: true);
+            return response()->json([
+                'success' => false,
+                'message' => 'Online payment is not available right now. The order was cancelled; please try again or take cash.',
+            ]);
+        }
+
+        return response()->json(['success' => true, 'redirect_url' => $session['checkout_url']]);
     }
 
-    public function paymentSuccess(Order $order)
+    private function createOrder(Request $request): Order
     {
-        if ($order->status === 'pending') {
-            $order->update(['status' => 'completed']);
-            
-            ActivityLog::create([
-                'user_id' => auth()->id(),
-                'action' => 'New Order',
-                'details' => "Order #{$order->id} ({$order->payment_mode}) - Total: {$order->total_price}"
+        $quantities = [];
+        foreach ($request->cart as $item) {
+            $quantities[$item['id']] = ($quantities[$item['id']] ?? 0) + $item['quantity'];
+        }
+        $products = Product::with('ingredients')->findMany(array_keys($quantities))->keyBy('id');
+
+        // 1. Stock check, over the whole cart: two products can use the same ingredient
+        $needed = [];
+        foreach ($quantities as $productId => $quantity) {
+            foreach ($products[$productId]->ingredients as $ingredient) {
+                $needed[$ingredient->id] = ($needed[$ingredient->id] ?? 0) + $ingredient->pivot->quantity_needed * $quantity;
+            }
+        }
+        $ingredients = Ingredient::whereKey(array_keys($needed))->orderBy('id')->lockForUpdate()->get();
+        foreach ($ingredients as $ingredient) {
+            if ($ingredient->stock < $needed[$ingredient->id]) {
+                throw new CheckoutException("Not enough {$ingredient->name}! Need {$needed[$ingredient->id]}{$ingredient->unit}, have {$ingredient->stock}.");
+            }
+        }
+
+        // 2. Totals
+        $subtotal = 0;
+        foreach ($quantities as $productId => $quantity) {
+            $subtotal += $products[$productId]->price * $quantity;
+        }
+
+        $discountType = $request->input('discount.type') ?? 'none';
+        $discountValue = (float) $request->input('discount.value');
+        $discountAmount = match ($discountType) {
+            'percentage' => round($subtotal * $discountValue / 100, 2),
+            'fixed' => min($discountValue, $subtotal),
+            default => 0,
+        };
+        $total = round($subtotal - $discountAmount, 2);
+
+        $isCash = $request->payment_mode === 'cash';
+        $cashTendered = (float) $request->cash_tendered;
+        if ($isCash && round($cashTendered, 2) < $total) {
+            throw new CheckoutException('Insufficient cash tendered.');
+        }
+
+        // 3. Save the order and take the ingredients
+        $order = Order::create([
+            'user_id' => auth()->id(),
+            'customer_name' => $request->customer_name,
+            'subtotal' => $subtotal,
+            'discount_name' => $discountType === 'none' ? null : ($request->input('discount.name') ?? 'Discount'),
+            'discount_amount' => $discountAmount,
+            'total_price' => $total,
+            'cash_tendered' => $cashTendered,
+            'change_amount' => $isCash ? $cashTendered - $total : 0,
+            'payment_mode' => $request->payment_mode,
+            'status' => $isCash ? 'completed' : 'pending',
+            'order_type' => $request->order_type ?? 'dine_in',
+        ]);
+
+        foreach ($request->cart as $item) {
+            $order->items()->create([
+                'product_id' => $item['id'],
+                'quantity' => $item['quantity'],
+                'price' => $products[$item['id']]->price,
+                'modifiers' => $item['modifiers'] ?? null,
             ]);
         }
-        
-        return redirect()->route('orders.index')->with('success', "Payment Successful! Order #{$order->id} is completed.");
+
+        foreach ($ingredients as $ingredient) {
+            $ingredient->decrement('stock', $needed[$ingredient->id]);
+        }
+
+        return $order;
+    }
+
+    /**
+     * PayMongo sends the customer here after paying. Anyone can open this address,
+     * so the order is only completed when PayMongo itself says it was paid.
+     */
+    public function paymentSuccess(Order $order, PaymongoService $paymongo)
+    {
+        if ($order->status !== 'pending') {
+            return $this->backToOrders($order);
+        }
+
+        if (!$order->payment_session_id) {
+            return redirect()->route('orders.index')
+                ->with('error', "Order #{$order->id} has no online payment to check. Look it up in PayMongo.");
+        }
+
+        try {
+            $status = $paymongo->sessionStatus($order->payment_session_id);
+        } catch (\Throwable $e) {
+            report($e);
+            return redirect()->route('orders.index')
+                ->with('error', "Could not reach PayMongo to check Order #{$order->id}. Please check again in a moment.");
+        }
+
+        if ($status !== 'paid') {
+            return redirect()->route('orders.index')
+                ->with('error', "Order #{$order->id} has not been paid yet.");
+        }
+
+        return $this->completePaidOrder($order);
+    }
+
+    /**
+     * Cancel an unpaid online order and put its ingredients back in stock.
+     */
+    public function cancelPayment(Order $order, PaymongoService $paymongo)
+    {
+        if ($order->status !== 'pending' || $order->payment_mode === 'cash') {
+            return $this->backToOrders($order);
+        }
+
+        if ($order->payment_session_id) {
+            try {
+                $status = $paymongo->sessionStatus($order->payment_session_id);
+
+                if ($status === 'open') {
+                    // Close the payment page first, then look again in case the customer paid just before
+                    $paymongo->expireSession($order->payment_session_id);
+                    $status = $paymongo->sessionStatus($order->payment_session_id);
+                }
+            } catch (\Throwable $e) {
+                report($e);
+                return redirect()->route('orders.index')
+                    ->with('error', "Could not reach PayMongo, so Order #{$order->id} was not cancelled. Please try again in a moment.");
+            }
+
+            if ($status === 'paid') {
+                return $this->completePaidOrder($order);
+            }
+
+            if ($status !== 'expired') {
+                return redirect()->route('orders.index')
+                    ->with('error', "The payment for Order #{$order->id} is still being processed. Please check again in a moment.");
+            }
+        } elseif (auth()->user()->role !== 'admin') {
+            return redirect()->route('orders.index')
+                ->with('error', "Order #{$order->id} has no payment reference. An admin must check PayMongo and cancel it.");
+        }
+
+        if (!$order->transition(['pending'], 'cancelled', returnStock: true)) {
+            return $this->backToOrders($order);
+        }
+
+        ActivityLog::create([
+            'user_id' => auth()->id(),
+            'action' => 'Payment Cancelled',
+            'details' => "Order #{$order->id} ({$order->payment_mode}) was not paid - ingredients returned to stock",
+        ]);
+
+        return redirect()->route('orders.index')
+            ->with('success', "Order #{$order->id} was cancelled and its ingredients are back in stock.");
+    }
+
+    private function completePaidOrder(Order $order)
+    {
+        if ($order->transition(['pending'], 'completed')) {
+            $this->logSale($order);
+        }
+
+        return $this->backToOrders($order);
+    }
+
+    private function backToOrders(Order $order)
+    {
+        return $order->status === 'completed'
+            ? redirect()->route('orders.index')->with('success', "Order #{$order->id} is paid and completed.")
+            : redirect()->route('orders.index')->with('error', "Order #{$order->id} is {$order->status}; nothing was changed.");
+    }
+
+    private function logSale(Order $order): void
+    {
+        ActivityLog::create([
+            'user_id' => auth()->id(),
+            'action' => 'New Order',
+            'details' => "Order #{$order->id} (" . ucfirst($order->payment_mode) . ") - Total: {$order->total_price}",
+        ]);
     }
 
     public function downloadReceipt(Order $order)
@@ -219,22 +281,11 @@ class OrderController extends Controller
 
     public function voidOrder(Order $order)
     {
-        if ($order->status === 'voided') {
-            return redirect()->back()->with('error', 'Order is already voided.');
+        // Unpaid online orders are cancelled instead, which also closes the payment page
+        if (!$order->transition(['completed', 'void_pending'], 'voided', returnStock: true)) {
+            return redirect()->back()->with('error', "Order #{$order->id} is {$order->status} and cannot be voided.");
         }
 
-        foreach ($order->items as $item) {
-            $product = $item->product;
-            if ($product && !$product->ingredients->isEmpty()) {
-                foreach ($product->ingredients as $ingredient) {
-                    $quantityUsed = $ingredient->pivot->quantity_needed * $item->quantity;
-                    $ingredient->increment('stock', $quantityUsed);
-                }
-            }
-        }
-
-        $order->update(['status' => 'voided']);
-        
         ActivityLog::create([
             'user_id' => auth()->id(),
             'action' => 'Void Order',

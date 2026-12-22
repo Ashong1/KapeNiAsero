@@ -12,7 +12,7 @@
 */
 
 pest()->extend(Tests\TestCase::class)
- // ->use(Illuminate\Foundation\Testing\RefreshDatabase::class)
+    ->use(Illuminate\Foundation\Testing\RefreshDatabase::class)
     ->in('Feature');
 
 /*
@@ -41,7 +41,32 @@ expect()->extend('toBeOne', function () {
 |
 */
 
-function something()
+function admin(): App\Models\User
 {
-    // ..
+    return App\Models\User::factory()->create(['role' => 'admin']);
+}
+
+/** A cashier with an open register. */
+function cashier(): App\Models\User
+{
+    $user = App\Models\User::factory()->create(['role' => 'employee']);
+    App\Models\Shift::create(['user_id' => $user->id, 'start_cash' => 1000, 'started_at' => now()]);
+
+    return $user;
+}
+
+/** A product using the given amount of each ingredient. */
+function product(float $price, array $recipe): App\Models\Product
+{
+    $product = App\Models\Product::create(['name' => 'Product ' . uniqid(), 'price' => $price]);
+    foreach ($recipe as [$ingredient, $quantity]) {
+        $product->ingredients()->attach($ingredient->id, ['quantity_needed' => $quantity]);
+    }
+
+    return $product;
+}
+
+function ingredient(float $stock): App\Models\Ingredient
+{
+    return App\Models\Ingredient::create(['name' => 'Beans', 'unit' => 'g', 'stock' => $stock]);
 }

@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Builder;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
 
 class Order extends Model
 {
@@ -21,6 +22,7 @@ class Order extends Model
         'cash_tendered',
         'change_amount',
         'payment_mode', 
+        'payment_session_id',
         'status', 
         'order_type'
     ];
@@ -51,5 +53,38 @@ class Order extends Model
             Carbon::parse($start)->startOfDay(), 
             Carbon::parse($end)->endOfDay()
         ]);
+    }
+
+    /**
+     * Move the order to a new status, but only from one of the given statuses.
+     * The row is locked, so two people clicking at once cannot both succeed.
+     */
+    public function transition(array $from, string $to, bool $returnStock = false): bool
+    {
+        return DB::transaction(function () use ($from, $to, $returnStock) {
+            $current = self::lockForUpdate()->findOrFail($this->id);
+
+            if (!in_array($current->status, $from, true)) {
+                $this->setRawAttributes($current->getAttributes(), true);
+                return false;
+            }
+
+            if ($returnStock) {
+                $this->returnIngredientsToStock();
+            }
+
+            return $this->update(['status' => $to]);
+        });
+    }
+
+    private function returnIngredientsToStock(): void
+    {
+        foreach ($this->items()->with('product.ingredients')->get() as $item) {
+            foreach ($item->product?->ingredients ?? [] as $ingredient) {
+                // Query by id: the same ingredient can appear in several items
+                Ingredient::whereKey($ingredient->id)
+                    ->increment('stock', $ingredient->pivot->quantity_needed * $item->quantity);
+            }
+        }
     }
 }

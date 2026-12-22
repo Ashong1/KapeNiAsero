@@ -32,8 +32,8 @@ Auth::routes(['register' => false]);
 
 // --- PASSWORD RESET OTP ROUTES ---
 Route::get('password/otp', [ForgotPasswordController::class, 'showOtpForm'])->name('password.otp');
-Route::post('password/otp', [ForgotPasswordController::class, 'verifyOtp'])->name('password.verifyOtp');
-Route::post('password/otp/resend', [ForgotPasswordController::class, 'resendOtp'])->name('password.resendOtp');
+Route::post('password/otp', [ForgotPasswordController::class, 'verifyOtp'])->middleware('throttle:5,1')->name('password.verifyOtp');
+Route::post('password/otp/resend', [ForgotPasswordController::class, 'resendOtp'])->middleware('throttle:5,1')->name('password.resendOtp');
 
 
 // --- AUTHENTICATED ROUTES ---
@@ -63,6 +63,8 @@ Route::middleware(['auth'])->group(function () {
         
         Route::post('/checkout', [OrderController::class, 'store'])->name('checkout');
         Route::get('/orders/{order}/success', [OrderController::class, 'paymentSuccess'])->name('orders.success');
+        // GET: PayMongo sends the customer back here. POST: the Cancel button in Order History.
+        Route::match(['get', 'post'], '/orders/{order}/cancel-payment', [OrderController::class, 'cancelPayment'])->name('orders.cancelPayment');
         Route::get('/orders/{order}/receipt', [OrderController::class, 'downloadReceipt'])->name('orders.receipt');
         Route::post('/orders/{order}/void-request', [OrderController::class, 'requestVoid'])->name('orders.requestVoid');
 

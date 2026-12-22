@@ -114,7 +114,7 @@
                     </thead>
                     <tbody>
                         @forelse($orders as $order)
-                        <tr class="{{ $order->status === 'voided' ? 'opacity-50' : '' }}">
+                        <tr class="{{ in_array($order->status, ['voided', 'cancelled']) ? 'opacity-50' : '' }}">
                             <td class="ps-4"><span class="fw-bold font-monospace text-primary-coffee">#{{ str_pad($order->id, 6, '0', STR_PAD_LEFT) }}</span></td>
                             <td>
                                 <div class="fw-bold text-dark" style="font-size: 0.9rem;">{{ $order->created_at->format('M d, Y') }}</div>
@@ -136,6 +136,10 @@
                                     <span class="status-badge status-void-pending"><i class="fas fa-clock me-1"></i> Void Req.</span>
                                 @elseif($order->status == 'voided') 
                                     <span class="status-badge status-voided"><i class="fas fa-ban me-1"></i> Voided</span>
+                                @elseif($order->status == 'pending')
+                                    <span class="status-badge status-void-pending"><i class="fas fa-clock me-1"></i> Awaiting Payment</span>
+                                @elseif($order->status == 'cancelled')
+                                    <span class="status-badge status-voided"><i class="fas fa-ban me-1"></i> Cancelled</span>
                                 @endif
                             </td>
                             <td class="text-end pe-4">
@@ -145,7 +149,15 @@
                                         <i class="fas fa-print"></i>
                                     </a>
 
-                                    @if($order->status == 'completed')
+                                    @if($order->status == 'pending' && $order->payment_mode !== 'cash')
+                                        @if($order->payment_session_id)
+                                            <a href="{{ route('orders.success', $order->id) }}" class="btn-icon btn-icon-approve" title="Check Payment"><i class="fas fa-rotate"></i></a>
+                                        @endif
+                                        <form action="{{ route('orders.cancelPayment', $order->id) }}" method="POST" class="d-inline confirm-cancel-form" data-id="{{ $order->id }}">
+                                            @csrf
+                                            <button type="submit" class="btn-icon btn-icon-void" title="Cancel Order"><i class="fas fa-xmark"></i></button>
+                                        </form>
+                                    @elseif($order->status == 'completed')
                                         @if(Auth::user()->role === 'admin')
                                             {{-- Admin: Void Button --}}
                                             <form action="{{ route('orders.void', $order->id) }}" method="POST" class="d-inline confirm-void-form" data-id="{{ $order->id }}">
@@ -233,6 +245,7 @@
 
         // Attach alerts to specific forms
         setupAlert('.confirm-void-form', 'Void Order?', 'This will void Order #:id and return items to stock.', 'Yes, Void it', '#DC2626');
+        setupAlert('.confirm-cancel-form', 'Cancel Order?', 'Order #:id has not been paid. This will close its payment page and return items to stock.', 'Yes, Cancel it', '#DC2626');
         setupAlert('.confirm-request-form', 'Request Void?', 'Submit a void request for Order #:id?', 'Submit Request', '#D97706');
         setupAlert('.confirm-approve-form', 'Approve Void?', 'Approve pending void for Order #:id?', 'Approve', '#059669');
     });

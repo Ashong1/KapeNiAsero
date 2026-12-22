@@ -54,7 +54,7 @@ class ForgotPasswordController extends Controller
 
         $user = User::where('email', $request->email)->first();
 
-        if ($user) {
+        if ($user && $user->role !== 'admin') {
             $user->generateTwoFactorCode();
             try {
                 Mail::to($user->email)->send(new TwoFactorCode($user->two_factor_code));
@@ -77,7 +77,10 @@ class ForgotPasswordController extends Controller
 
         $user = User::where('email', $request->email)->first();
 
-        if ($request->two_factor_code == $user->two_factor_code) {
+        // A user without a pending code has nothing to verify. Admins cannot reset by email (see sendResetLinkEmail).
+        if ($user->role !== 'admin'
+            && $user->two_factor_code
+            && hash_equals((string) $user->two_factor_code, (string) $request->two_factor_code)) {
             
             if ($user->two_factor_expires_at && $user->two_factor_expires_at->lt(now())) {
                 $user->resetTwoFactorCode();

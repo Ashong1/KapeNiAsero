@@ -32,8 +32,8 @@ Auth::routes(['register' => false]);
 
 // --- PASSWORD RESET OTP ROUTES ---
 Route::get('password/otp', [ForgotPasswordController::class, 'showOtpForm'])->name('password.otp');
-Route::post('password/otp', [ForgotPasswordController::class, 'verifyOtp'])->name('password.verifyOtp');
-Route::post('password/otp/resend', [ForgotPasswordController::class, 'resendOtp'])->name('password.resendOtp');
+Route::post('password/otp', [ForgotPasswordController::class, 'verifyOtp'])->middleware('throttle:5,1')->name('password.verifyOtp');
+Route::post('password/otp/resend', [ForgotPasswordController::class, 'resendOtp'])->middleware('throttle:5,1')->name('password.resendOtp');
 
 
 // --- AUTHENTICATED ROUTES ---

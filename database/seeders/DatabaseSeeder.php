@@ -36,8 +36,8 @@ class DatabaseSeeder extends Seeder
         $this->call([
             SettingSeeder::class,
             ProductSeeder::class,
-            RecipeSeeder::class,   
-            SupplierSeeder::class, 
+            SupplierSeeder::class, // Before RecipeSeeder, which links ingredients to suppliers
+            RecipeSeeder::class,
         ]);
     }
 }
